@@ -20,3 +20,6 @@ dist/
 # Local configuration
 .env
 .env.*
+
+# Local inventory history
+*.stock.sqlite3*
