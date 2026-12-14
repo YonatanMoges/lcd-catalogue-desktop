@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
     QTableWidgetItem, QFileDialog, QMessageBox, QHeaderView,
     QPlainTextEdit, QSplitter, QScrollArea,
 )
-from lookup_engine import lookup
+from lookup_engine import lookup, norm, number, product_code
 from excel_sync import build_catalogue, save_catalogue_atomic
 
 # In a packaged Windows build, the catalogue stays next to the executable,
@@ -38,16 +38,64 @@ class LCDApp(QMainWindow):
         self.setCentralWidget(self.page_scroll)
 
         root = QWidget()
-        root.setMinimumWidth(900)
         self.page_scroll.setWidget(root)
-        layout = QVBoxLayout(root)
-        layout.setContentsMargins(24, 22, 24, 20)
-        layout.setSpacing(12)
-
+        shell = QVBoxLayout(root)
+        shell.setContentsMargins(0, 0, 0, 0)
+        banner = QWidget()
+        banner.setObjectName('banner')
+        bar = QHBoxLayout(banner)
+        bar.setContentsMargins(22, 12, 22, 12)
         heading = QLabel('LCD Catalogue')
         heading.setObjectName('heading')
-        layout.addWidget(heading)
-        layout.addWidget(QLabel('Offline compatibility, pricing and local inventory'))
+        bar.addWidget(heading, 1)
+        self.mode = QLabel('Offline')
+        bar.addWidget(self.mode)
+        shell.addWidget(banner)
+        body = QHBoxLayout()
+        body.setContentsMargins(16, 10, 16, 16)
+        body.setSpacing(16)
+        shell.addLayout(body, 1)
+        main = QWidget()
+        main.setObjectName('card')
+        layout = QVBoxLayout(main)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(8)
+        body.addWidget(main, 1)
+        layout.addWidget(QLabel('<h2>Product search</h2>'))
+        side = QWidget()
+        side.setObjectName('card')
+        side.setFixedWidth(290)
+        body.addWidget(side)
+        tools = QVBoxLayout(side)
+        tools.setContentsMargins(16, 14, 16, 14)
+        tools.setSpacing(10)
+        tools.addWidget(QLabel('<h2>Inventory assistant</h2>'))
+        tools.addWidget(QLabel('Offline commands  /  Read only'))
+        self.low = QPushButton('Low stock')
+        self.low.clicked.connect(self.show_low)
+        tools.addWidget(self.low)
+        self.answer = QPlainTextEdit()
+        self.answer.setReadOnly(True)
+        self.answer.setPlaceholderText('Load a catalogue to check inventory.')
+        tools.addWidget(self.answer, 1)
+        self.command = QLineEdit()
+        self.command.setPlaceholderText('Stock + phone name or code')
+        self.command.returnPressed.connect(self.ask)
+        tools.addWidget(self.command)
+        send = QPushButton('Check stock')
+        send.clicked.connect(self.ask)
+        tools.addWidget(send)
+        hint = QLabel('Enter a model or type “Low stock”. Quotes never deduct stock.')
+        hint.setWordWrap(True)
+        tools.addWidget(hint)
+        tools.addSpacing(12)
+        tools.addWidget(QLabel('<b>Catalogue</b>'))
+        self.catalogue_label = QLabel('No catalogue loaded')
+        self.catalogue_label.setWordWrap(True)
+        tools.addWidget(self.catalogue_label)
+        load = QPushButton('Open JSON catalogue')
+        load.clicked.connect(self.choose_catalogue)
+        tools.addWidget(load)
 
         search_bar = QHBoxLayout()
         self.search_input = QLineEdit()
@@ -65,14 +113,12 @@ class LCDApp(QMainWindow):
         search_bar.addWidget(go)
         refresh = QPushButton('Refresh Catalogue')
         refresh.clicked.connect(self.refresh_and_reset)
-        search_bar.addWidget(refresh)
+        tools.addWidget(refresh)
         excel_button = QPushButton('Excel Folder')
         excel_button.clicked.connect(self.choose_excel_folder)
-        search_bar.addWidget(excel_button)
+        tools.addWidget(excel_button)
         layout.addLayout(search_bar)
 
-        self.catalogue_label = QLabel('No catalogue loaded')
-        layout.addWidget(self.catalogue_label)
         self.status_label = QLabel('Enter a phone name or LCD product code to search.')
         self.status_label.setObjectName('status')
         self.status_label.setWordWrap(True)
@@ -103,10 +149,14 @@ class LCDApp(QMainWindow):
         add_button = QPushButton('Add to Quotation')
         add_button.clicked.connect(self.add_to_quotation)
         add_button.setMaximumWidth(190)
-        quote_layout.addWidget(
-            add_button, 0, Qt.AlignmentFlag.AlignRight)
-
-        quote_layout.addWidget(QLabel('Current Quotation'))
+        self.review = QPlainTextEdit()
+        self.review.setReadOnly(True)
+        self.review.setFixedHeight(68)
+        quote_layout.addWidget(self.review)
+        actions = QHBoxLayout()
+        actions.addWidget(QLabel('<h2>Quotation</h2>'), 1)
+        actions.addWidget(add_button)
+        quote_layout.addLayout(actions)
 
         self.quote_table = QTableWidget(0, 5)
         self.quote_table.setHorizontalHeaderLabels([
@@ -156,40 +206,36 @@ class LCDApp(QMainWindow):
         self.results_splitter.addWidget(self.table)
         self.results_splitter.addWidget(quote_panel)
         self.results_splitter.setChildrenCollapsible(False)
-        self.table.setMinimumHeight(270)
-        self.quote_table.setMinimumHeight(290)
-        self.results_splitter.setMinimumHeight(650)
-        self.results_splitter.setSizes([300, 350])
+        self.table.setMinimumHeight(124)
+        self.quote_table.setMinimumHeight(104)
+        self.table.horizontalHeader().setMinimumSectionSize(95)
+        self.results_splitter.setSizes([215, 355])
         layout.addWidget(self.results_splitter, 1)
 
-        self.review_heading = QLabel('Order Review')
-        layout.addWidget(self.review_heading)
-        self.review = QPlainTextEdit()
-        self.review.setReadOnly(True)
-        self.review.setFixedHeight(75)
-        layout.addWidget(self.review)
-        # Position Order Review between search and quotation.
-        layout.removeWidget(self.review_heading)
-        layout.removeWidget(self.review)
-        quote_layout.insertWidget(0, self.review_heading)
-        quote_layout.insertWidget(1, self.review)
-        quote_layout.removeWidget(add_button)
-        quote_layout.insertWidget(
-            0, add_button, 0, Qt.AlignmentFlag.AlignRight)
-
-
+        for table in (self.table, self.quote_table):
+            table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+            table.verticalHeader().setMinimumSectionSize(40)
+            table.setShowGrid(False)
+        for button in (go, copy_button, send, add_button):
+            button.setObjectName('primary')
         self.setStyleSheet('''
-          QWidget { background:#f8fafc; color:#172033; font-size:13px; }
-          QLabel#heading { font-size:26px; font-weight:bold; }
-          QLabel#status { font-weight:bold; padding:8px; background:#e8eef9; border-radius:5px; }
-          QLineEdit, QSpinBox, QPlainTextEdit { background:white; padding:9px;
-              border:1px solid #cbd5e1; border-radius:5px; }
-          QPushButton { background:#174ea6; color:white; padding:10px 13px;
-              border:0; border-radius:5px; }
-          QPushButton:hover { background:#123c80; }
-          QTableWidget { background:white; alternate-background-color:#f1f5f9;
-              gridline-color:#e2e8f0; }
-          QHeaderView::section { background:#e9eef5; padding:7px; font-weight:bold; }
+          QWidget {color:#162641; font-size:13px; background:#f3f6fa;}
+          QWidget#card {background:white; border-radius:12px;}
+          QLabel, QSplitter, QSplitter > QWidget {background:transparent;}
+          QWidget#banner, QWidget#banner QLabel {background:#10233c; color:#91e6d3;}
+          QWidget#banner QLabel#heading {font-size:21px; font-weight:bold; color:white;}
+          QLabel#status {padding:7px; background:#eaf5f3; border-radius:6px;}
+          QLineEdit, QSpinBox, QPlainTextEdit, QTableWidget {
+              background:white; padding:6px; border:1px solid #d6e0eb; border-radius:6px;
+              selection-background-color:#c4eee6; selection-color:#10233c;}
+          QLineEdit:focus, QSpinBox:focus {border-color:#08786c;}
+          QPushButton {background:#edf3f8; padding:9px 12px; border-radius:6px; font-weight:bold;}
+          QPushButton:hover {background:#d7e6ef;}
+          QPushButton#primary {background:#08786c; color:white;}
+          QPushButton#primary:hover {background:#075d56;}
+          QPushButton:focus {border:1px solid #47bca8;}
+          QTableWidget {alternate-background-color:#f7fafc; padding:0;}
+          QHeaderView::section {background:#edf3f8; padding:6px; border:none; font-weight:bold;}
         ''')
         if DEFAULT.is_file():
             self.load_catalogue(DEFAULT)
@@ -198,6 +244,51 @@ class LCDApp(QMainWindow):
         self.excel_timer.timeout.connect(self.check_excel_updates)
         self.excel_timer.start()
         self.check_excel_updates()
+
+    def show_low(self):
+        if self.catalogue is None:
+            return
+        counts = {}
+        for row in self.catalogue['inventory']:
+            key = norm(row.get('col_3'))
+            if key:
+                counts[key] = counts.get(key, 0) + max(0, number(row.get('col_19')) or 0)
+        low = {}
+        for row in self.catalogue['prices']:
+            name = str(row.get('Model') or '').strip()
+            key = norm(product_code(name))
+            if key and counts.get(key, 0) <= 3:
+                low[name] = counts.get(key, 0)
+        self.low.setText(f'Low or empty  ·  {len(low)}')
+        lines = ['Local stock · 3 units or fewer', 'Missing inventory counts as zero.', '']
+        lines.extend(f'{name}  ·  {qty:g}' for name, qty in low.items())
+        self.answer.setPlainText(chr(10).join(lines) if low else 'No low-stock products.')
+
+    def ask(self):
+        if self.catalogue is None:
+            self.answer.setPlainText('Open a catalogue first.')
+            return
+        query = self.command.text().strip()
+        if query.lower() == 'low stock':
+            self.show_low()
+            return
+        if query.lower().startswith(('add ', 'remove ')):
+            self.answer.setPlainText('Read only. No stock was changed.')
+            return
+        if query.lower().startswith('stock '):
+            query = query[6:].strip()
+        try:
+            result = lookup(self.catalogue, query, 1)
+        except ValueError as exc:
+            self.answer.setPlainText(str(exc))
+            return
+        products = result['products']
+        lines = []
+        if result.get('partial_search') or len(products) > 1:
+            lines.append('Candidate matches. Verify the exact variant.')
+        for item in products:
+            lines.append(f"{item['product']}  ·  {item['store_quantity']:g} in store")
+        self.answer.setPlainText(chr(10).join(lines) if products else 'No matching product.')
 
     def refresh_and_reset(self):
         self.check_excel_updates()
@@ -217,6 +308,9 @@ class LCDApp(QMainWindow):
                     raise ValueError(f'Invalid catalogue: missing {key} array')
             self.catalogue = catalogue
             self.catalogue_path = path
+            self.mode.setText('Offline  /  Demo' if catalogue.get('demo_data') else 'Offline  /  Local catalogue')
+            self.command.clear()
+            self.show_low()
             self.catalogue_label.setText(
                 f'Catalogue: {len(catalogue["compatibility"])} compatibility records  |  '
                 f'{len(catalogue["prices"])} products  |  '
@@ -444,9 +538,9 @@ class LCDApp(QMainWindow):
             note += '; partial search - verify model'
 
         item['note'] = note
-        self.update_quotation()
+        self.update_quotation(refresh_rows=False)
 
-    def update_quotation(self):
+    def update_quotation(self, refresh_rows=True):
         self.quote_table.setRowCount(len(self.quote_items))
         total = Decimal('0')
 
@@ -457,13 +551,14 @@ class LCDApp(QMainWindow):
             self.quote_table.setItem(
                 r, 0, QTableWidgetItem(item['product']))
 
-            qty_box = QSpinBox()
-            qty_box.setRange(1, 100000)
-            qty_box.setValue(item['quantity'])
-            qty_box.valueChanged.connect(
-                lambda value, row=r:
-                    self.update_quote_quantity(row, value))
-            self.quote_table.setCellWidget(r, 1, qty_box)
+            if refresh_rows:
+                qty_box = QSpinBox()
+                qty_box.setRange(1, 100000)
+                qty_box.setValue(item['quantity'])
+                qty_box.valueChanged.connect(
+                    lambda value, row=r:
+                        self.update_quote_quantity(row, value))
+                self.quote_table.setCellWidget(r, 1, qty_box)
 
             values = [
                 f"{item['price']:.2f}",
