@@ -2,6 +2,7 @@
 import json
 import re
 import sqlite3
+from assistant_offline import interpret, summary
 from stock_ledger import Ledger, sku, totals
 import sys
 from decimal import Decimal
@@ -28,6 +29,8 @@ class LCDApp(QMainWindow):
     def __init__(self):
         super().__init__()
         self.catalogue = None
+        self.context = None
+        self.previous_low = None
         self.quote_items = []
         self.catalogue_path = None
         self.excel_dir = EXCEL_DIR
@@ -71,23 +74,36 @@ class LCDApp(QMainWindow):
         body.addWidget(side)
         tools = QVBoxLayout(side)
         tools.setContentsMargins(16, 14, 16, 14)
-        tools.setSpacing(10)
+        tools.setSpacing(6)
         tools.addWidget(QLabel('<h2>Inventory assistant</h2>'))
-        tools.addWidget(QLabel('Offline  /  Local adjustments'))
+        side.setStyleSheet('QPushButton {padding:6px 8px;}')
         self.low = QPushButton('Low stock')
         self.low.clicked.connect(self.show_low)
         tools.addWidget(self.low)
+        self.notice = QLabel()
+        self.notice.setWordWrap(True)
+        self.notice.setTextFormat(Qt.TextFormat.PlainText)
+        self.notice.setStyleSheet('background:#fff1d6;color:#774308;padding:6px;')
+        self.notice.hide()
+        tools.addWidget(self.notice)
         self.answer = QPlainTextEdit()
+        self.answer.setMinimumHeight(105)
         self.answer.setReadOnly(True)
         self.answer.setPlaceholderText('Load a catalogue to check inventory.')
         tools.addWidget(self.answer, 1)
         self.command = QLineEdit()
-        self.command.setPlaceholderText('Stock + phone name or code')
+        self.command.setPlaceholderText('Try “We received 5 DPA100”')
         self.command.returnPressed.connect(self.ask)
         tools.addWidget(self.command)
         send = QPushButton('Send')
         send.clicked.connect(self.ask)
         tools.addWidget(send)
+        quick = QHBoxLayout()
+        for label, request in [('Today', 'summary'), ('This week', 'summary this week')]:
+            button = QPushButton(label)
+            button.clicked.connect(lambda checked=False, q=request: self.quick_request(q))
+            quick.addWidget(button)
+        tools.addLayout(quick)
         history = QPushButton('Stock history · latest 100')
         history.clicked.connect(self.history)
         tools.addWidget(history)
@@ -95,10 +111,7 @@ class LCDApp(QMainWindow):
         self.resolve.clicked.connect(self.reconcile)
         self.resolve.hide()
         tools.addWidget(self.resolve)
-        hint = QLabel('Try “Add 5 DPA100” or “Remove 2 DPA100”. Quotes never deduct stock.')
-        hint.setWordWrap(True)
-        tools.addWidget(hint)
-        tools.addSpacing(12)
+        tools.addSpacing(2)
         tools.addWidget(QLabel('<b>Catalogue</b>'))
         self.catalogue_label = QLabel('No catalogue loaded')
         self.catalogue_label.setWordWrap(True)
@@ -255,7 +268,12 @@ class LCDApp(QMainWindow):
         self.excel_timer.start()
         self.check_excel_updates()
 
+    def quick_request(self, request):
+        self.command.setText(request)
+        self.ask()
+
     def history(self):
+        self.context = None
         if self.catalogue is not None:
             try:
                 self.answer.setPlainText(self.ledger.history())
@@ -288,6 +306,7 @@ class LCDApp(QMainWindow):
             self.answer.setPlainText(f'Change not saved. {exc}')
             return False
         self.apply_stock()
+        self.context = name
         if self.search_input.text().strip():
             self.search()
         self.command.clear()
@@ -309,7 +328,15 @@ class LCDApp(QMainWindow):
         for i, item in enumerate(self.quote_items):
             item['stock'] = counts.get(sku(item['product']), 0)
             self.update_quote_quantity(i, item['quantity'])
-        self.show_low()
+        low = self.show_low()
+        if self.previous_low is not None:
+            new = [n for n in low if n not in self.previous_low]
+            empty = [n for n in low if low[n] == 0 and self.previous_low.get(n, 0) > 0]
+            if new or empty:
+                names = new + empty
+                self.notice.setText(f'{len(names)} newly low or empty · {names[0]} ({low[names[0]]:g})')
+                self.notice.show()
+        self.previous_low = low
 
     def adjust(self, query):
         match = re.fullmatch(r'(add|remove)\s+([0-9]{1,6})\s+(.+)', query, re.I)
@@ -352,6 +379,8 @@ class LCDApp(QMainWindow):
             self.answer.setPlainText('Cancelled. Stock unchanged.')
 
     def show_low(self):
+        self.context = None
+        self.notice.hide()
         if self.catalogue is None:
             return
         counts = {}
@@ -367,39 +396,44 @@ class LCDApp(QMainWindow):
                 low[name] = counts.get(key, 0)
         self.low.setText(f'Low or empty  ·  {len(low)}')
         lines = ['Local stock · 3 units or fewer', 'Missing inventory counts as zero.', '']
-        lines.extend(f'{name}  ·  {qty:g}' for name, qty in low.items())
+        lines.append('Review empty items first. Verify missing counts.')
+        lines.extend(f'{name}  ·  {qty:g}' for name, qty in sorted(low.items(), key=lambda pair: pair[1]))
         self.answer.setPlainText(chr(10).join(lines) if low else 'No low-stock products.')
+        return low
 
     def ask(self):
         if self.catalogue is None:
             self.answer.setPlainText('Open a catalogue first.')
             return
-        query = self.command.text().strip()
-        if query.lower() == 'low stock':
-            self.show_low()
-            return
-        if query.lower() == 'history':
-            self.history()
-            return
-        if re.match(r'^(add|remove)\b', query, re.I):
-            try:
-                self.adjust(query)
-            except ValueError as exc:
-                self.answer.setPlainText(str(exc))
-            return
-        if query.lower().startswith('stock '):
-            query = query[6:].strip()
+        context, self.context = self.context, None
         try:
-            result = lookup(self.catalogue, query, 1)
-        except ValueError as exc:
+            intent, query = interpret(self.command.text(), context)
+            if intent == 'low':
+                self.show_low()
+                return
+            if intent == 'history':
+                self.history()
+                return
+            if intent == 'summary':
+                self.answer.setPlainText(summary(self.ledger, query))
+                return
+            if intent == 'adjust':
+                self.adjust(query)
+                return
+            result = lookup(self.catalogue, product_code(query) if query == context else query, 1)
+        except (ValueError, sqlite3.Error) as exc:
             self.answer.setPlainText(str(exc))
             return
         products = result['products']
         lines = []
         if result.get('partial_search') or len(products) > 1:
             lines.append('Candidate matches. Verify the exact variant.')
+        elif len(products) == 1:
+            self.context = products[0]['product']
         for item in products:
             lines.append(f"{item['product']}  ·  {item['store_quantity']:g} in store")
+        if self.context:
+            lines.append("Try “Sold 2 of these” or “Received 5 of these”.")
         self.answer.setPlainText(chr(10).join(lines) if products else 'No matching product.')
 
     def refresh_and_reset(self):
@@ -429,6 +463,8 @@ class LCDApp(QMainWindow):
                     return False
                 self.quote_items.clear()
                 self.update_quotation()
+            if self.catalogue_path != path:
+                self.previous_low = None
             self.ledger = ledger
             self.loaded_signature = info.st_mtime_ns, info.st_size, info.st_ino
             self.catalogue_path = path
