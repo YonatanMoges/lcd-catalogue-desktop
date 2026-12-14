@@ -1,5 +1,8 @@
 """LCD Catalogue Desktop — offline Windows/macOS search interface."""
 import json
+import re
+import sqlite3
+from stock_ledger import Ledger, sku, totals
 import sys
 from decimal import Decimal
 from pathlib import Path
@@ -70,7 +73,7 @@ class LCDApp(QMainWindow):
         tools.setContentsMargins(16, 14, 16, 14)
         tools.setSpacing(10)
         tools.addWidget(QLabel('<h2>Inventory assistant</h2>'))
-        tools.addWidget(QLabel('Offline commands  /  Read only'))
+        tools.addWidget(QLabel('Offline  /  Local adjustments'))
         self.low = QPushButton('Low stock')
         self.low.clicked.connect(self.show_low)
         tools.addWidget(self.low)
@@ -82,10 +85,17 @@ class LCDApp(QMainWindow):
         self.command.setPlaceholderText('Stock + phone name or code')
         self.command.returnPressed.connect(self.ask)
         tools.addWidget(self.command)
-        send = QPushButton('Check stock')
+        send = QPushButton('Send')
         send.clicked.connect(self.ask)
         tools.addWidget(send)
-        hint = QLabel('Enter a model or type “Low stock”. Quotes never deduct stock.')
+        history = QPushButton('Stock history · latest 100')
+        history.clicked.connect(self.history)
+        tools.addWidget(history)
+        self.resolve = QPushButton()
+        self.resolve.clicked.connect(self.reconcile)
+        self.resolve.hide()
+        tools.addWidget(self.resolve)
+        hint = QLabel('Try “Add 5 DPA100” or “Remove 2 DPA100”. Quotes never deduct stock.')
         hint.setWordWrap(True)
         tools.addWidget(hint)
         tools.addSpacing(12)
@@ -245,6 +255,102 @@ class LCDApp(QMainWindow):
         self.excel_timer.start()
         self.check_excel_updates()
 
+    def history(self):
+        if self.catalogue is not None:
+            try:
+                self.answer.setPlainText(self.ledger.history())
+            except sqlite3.Error as exc:
+                self.answer.setPlainText(str(exc))
+
+    def reconcile(self):
+        ledger = self.ledger
+        for name, local, imported in ledger.conflicts():
+            choice = QMessageBox.question(
+                self, 'Review imported stock',
+                f'{name}\nLocal: {local:g}   Imported: {imported:g}\n\n'
+                'Yes — use imported count and follow future imports.\n'
+                'No — keep local count.\nCancel — review later.',
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No |
+                QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Cancel)
+            if choice == QMessageBox.StandardButton.Cancel:
+                return
+            use_import = choice == QMessageBox.StandardButton.Yes
+            if not self.commit_stock(ledger, name, 'Import' if use_import else 'Keep',
+                                     imported if use_import else local):
+                return
+
+    def commit_stock(self, ledger, name, action, after):
+        try:
+            if ledger is not self.ledger or self.signature() != self.loaded_signature:
+                raise ValueError('Catalogue changed. Refresh and retry.')
+            ledger.save(name, action, after)
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            self.answer.setPlainText(f'Change not saved. {exc}')
+            return False
+        self.apply_stock()
+        if self.search_input.text().strip():
+            self.search()
+        self.command.clear()
+        self.answer.setPlainText(f'{name}\nSaved · {after:g} units in store.')
+        return True
+
+    def signature(self):
+        info = self.catalogue_path.stat()
+        return info.st_mtime_ns, info.st_size, info.st_ino
+
+    def apply_stock(self):
+        self.catalogue = self.ledger.effective()
+        conflicts = self.ledger.conflicts()
+        self.resolve.setVisible(bool(conflicts))
+        self.resolve.setText(f'Review imported counts ({len(conflicts)})')
+        self.table.setRowCount(0)
+        self.review.clear()
+        counts = totals(self.catalogue['inventory'])
+        for i, item in enumerate(self.quote_items):
+            item['stock'] = counts.get(sku(item['product']), 0)
+            self.update_quote_quantity(i, item['quantity'])
+        self.show_low()
+
+    def adjust(self, query):
+        match = re.fullmatch(r'(add|remove)\s+([0-9]{1,6})\s+(.+)', query, re.I)
+        if not match or not int(match[2]):
+            self.answer.setPlainText('Use Add or Remove, a positive whole number and a model.')
+            return
+        action, amount, model = match.groups()
+        ledger = self.ledger
+        exact = {r['Model'] for r in self.catalogue['prices']
+                 if r.get('Model') and sku(r['Model']) == sku(model)}
+        if not exact:
+            result = lookup(self.catalogue, model, 1)
+            if not result.get('partial_search'):
+                exact = {p['product'] for p in result['products']}
+        if len(exact) != 1:
+            self.answer.setPlainText('Enter one exact LCD product code. No change made.')
+            return
+        name = exact.pop()
+        key = sku(name)
+        if not key or len({r.get('Model') for r in self.catalogue['prices']
+                           if sku(r.get('Model')) == key}) != 1:
+            self.answer.setPlainText('Shared inventory code. Verify the source catalogue.')
+            return
+        if any(sku(label) == key for label, _, _ in ledger.conflicts()):
+            self.answer.setPlainText('Review the imported count before adjusting this product.')
+            return
+        before = totals(self.catalogue['inventory']).get(key, 0)
+        after = before + int(amount) * (1 if action.lower() == 'add' else -1)
+        if not 0 <= after <= 100000 or int(after) != after:
+            self.answer.setPlainText('Stock must stay between 0 and 100,000 whole units.')
+            return
+        if QMessageBox.question(
+                self, 'Confirm stock adjustment',
+                f'{name}\n{action.title()} {amount} units\n{before:g} → {after:g} in store\n\n'
+                'Save locally? Excel will stay unchanged.',
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
+            self.commit_stock(ledger, name, action.title(), after)
+        else:
+            self.answer.setPlainText('Cancelled. Stock unchanged.')
+
     def show_low(self):
         if self.catalogue is None:
             return
@@ -272,8 +378,14 @@ class LCDApp(QMainWindow):
         if query.lower() == 'low stock':
             self.show_low()
             return
-        if query.lower().startswith(('add ', 'remove ')):
-            self.answer.setPlainText('Read only. No stock was changed.')
+        if query.lower() == 'history':
+            self.history()
+            return
+        if re.match(r'^(add|remove)\b', query, re.I):
+            try:
+                self.adjust(query)
+            except ValueError as exc:
+                self.answer.setPlainText(str(exc))
             return
         if query.lower().startswith('stock '):
             query = query[6:].strip()
@@ -291,7 +403,8 @@ class LCDApp(QMainWindow):
         self.answer.setPlainText(chr(10).join(lines) if products else 'No matching product.')
 
     def refresh_and_reset(self):
-        self.check_excel_updates()
+        if self.excel_timer.isActive():
+            self.check_excel_updates()
         self.reload_catalogue()
         self.search_input.clear()
         self.qty_input.setValue(1)
@@ -301,16 +414,27 @@ class LCDApp(QMainWindow):
 
     def load_catalogue(self, path):
         try:
+            info = path.stat()
             with path.open(encoding='utf-8') as fh:
                 catalogue = json.load(fh)
             for key in ('compatibility', 'prices', 'inventory'):
                 if not isinstance(catalogue.get(key), list):
                     raise ValueError(f'Invalid catalogue: missing {key} array')
-            self.catalogue = catalogue
+            ledger = Ledger(path, catalogue)
+            if self.catalogue_path != path and self.quote_items:
+                if QMessageBox.question(
+                        self, 'Switch catalogue', 'Clear the current quotation and switch catalogues?',
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                        QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                    return False
+                self.quote_items.clear()
+                self.update_quotation()
+            self.ledger = ledger
+            self.loaded_signature = info.st_mtime_ns, info.st_size, info.st_ino
             self.catalogue_path = path
             self.mode.setText('Offline  /  Demo' if catalogue.get('demo_data') else 'Offline  /  Local catalogue')
             self.command.clear()
-            self.show_low()
+            self.apply_stock()
             self.catalogue_label.setText(
                 f'Catalogue: {len(catalogue["compatibility"])} compatibility records  |  '
                 f'{len(catalogue["prices"])} products  |  '
@@ -319,7 +443,8 @@ class LCDApp(QMainWindow):
             self.table.setRowCount(0)
             self.review.clear()
             self.status_label.setText('Catalogue loaded. Ready to search.')
-        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            return True
+        except (OSError, ValueError, sqlite3.Error) as exc:
             QMessageBox.critical(self, 'Catalogue error', str(exc))
 
     def choose_catalogue(self):
@@ -327,6 +452,8 @@ class LCDApp(QMainWindow):
             self, 'Select LCD catalogue', str(BASE), 'JSON files (*.json)')
         if filename:
             self.load_catalogue(Path(filename))
+            if self.catalogue_path == Path(filename):
+                self.excel_timer.stop() if Path(filename) != DEFAULT else self.excel_timer.start()
 
     def reload_catalogue(self):
         if not self.catalogue_path:
@@ -338,6 +465,7 @@ class LCDApp(QMainWindow):
         folder = QFileDialog.getExistingDirectory(
             self, 'Choose folder containing the three LCD Excel files', str(self.excel_dir.parent))
         if folder:
+            self.excel_timer.start()
             self.excel_dir = Path(folder)
             self.excel_signature = None
             self.pending_signature = None
@@ -375,7 +503,10 @@ class LCDApp(QMainWindow):
             catalogue = build_catalogue(*files)
             # Leave previous JSON and in-memory catalogue intact if conversion fails.
             save_catalogue_atomic(catalogue, DEFAULT)
-            self.load_catalogue(DEFAULT)
+            if not self.load_catalogue(DEFAULT):
+                self.excel_timer.stop()
+                self.status_label.setText("Excel sync paused. Select Excel Folder to resume.")
+                return
             self.excel_signature = signature
             self.pending_signature = None
             self.status_label.setText('Excel changes synchronized. Search uses updated data.')
