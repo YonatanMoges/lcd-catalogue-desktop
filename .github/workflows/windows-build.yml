@@ -42,6 +42,15 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python test_inventory_ui.py
 
+      - name: Upload readable guide and rendered page previews
+        uses: actions/upload-artifact@v6
+        with:
+          name: LCD-Guide-and-Previews
+          path: |
+            User-Guide.pdf
+            guide-previews/page-*.png
+          if-no-files-found: error
+
       - name: Include guide and fictional starter catalogue
         run: |
           $dir = 'dist/LCDCatalogueDesktop'
