@@ -32,7 +32,7 @@ class Ledger:
                 """):
                     event, key, label, baseline, qty, action = row
                     self.version = max(event, self.version)
-                    if action != 'Import':
+                    if action != 'Import' and not action.startswith('Excel '):
                         self.current[key] = (label, baseline, qty)
 
     def effective(self):
