@@ -1,21 +1,18 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-py -3 -m venv .venv
-if errorlevel 1 goto error
-call .venv\Scripts\activate.bat
-python -m pip install -r requirements.txt
-if errorlevel 1 goto error
-python -m PyInstaller --noconfirm --clean --windowed --onedir --name LCDCatalogueDesktop app.py
-if errorlevel 1 goto error
-if not exist dist\LCDCatalogueDesktop\data mkdir dist\LCDCatalogueDesktop\data
-copy /Y data\lcd_catalogue.json dist\LCDCatalogueDesktop\data\lcd_catalogue.json
-if errorlevel 1 goto error
-echo.
-echo BUILD SUCCESSFUL: dist\LCDCatalogueDesktop\LCDCatalogueDesktop.exe
+py -3 -m venv .venv || goto error
+call .venv\Scripts\activate.bat || goto error
+python -m pip install -r requirements.txt pywin32 || goto error
+python test_stock.py || goto error
+python test_assistant.py || goto error
+python test_inventory_ui.py || goto error
+python -m PyInstaller --noconfirm --clean --windowed --onedir --hidden-import win32timezone --name LCDCatalogueDesktop app.py || goto error
+python package_private.py || goto error
+echo Build complete. Check dist for the ZIP and User-Guide.pdf here.
 pause
 exit /b 0
 :error
-echo BUILD FAILED. Review errors above.
+echo BUILD FAILED. Do not send any previous ZIP.
 pause
 exit /b 1
