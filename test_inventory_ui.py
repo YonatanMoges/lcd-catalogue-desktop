@@ -1,6 +1,7 @@
 """Exercise desktop views, produce a private-data-free operator guide and check rollback."""
 import os
-os.environ['QT_QPA_PLATFORM'] = 'offscreen'
+os.environ['QT_QPA_PLATFORM'] = 'windows' if os.name == 'nt' else 'offscreen'
+os.environ['QT_SCALE_FACTOR'] = '1'
 from tempfile import TemporaryDirectory
 from pathlib import Path
 from unittest.mock import patch
@@ -8,8 +9,14 @@ import shutil
 import sqlite3
 import uuid
 
-from PySide6.QtCore import QRect, Qt
-from PySide6.QtGui import QPdfWriter, QPainter, QColor, QFont, QPageSize
+from PySide6.QtGui import QFont, QRawFont
+import reportlab
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.utils import simpleSplit
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.pdfgen.canvas import Canvas
+import pypdfium2 as pdfium
 from PySide6.QtWidgets import QApplication, QMessageBox
 import app
 import excel_write as x
@@ -36,29 +43,55 @@ def restore_test(t):
 
 
 def guide(w):
-    writer = QPdfWriter('User-Guide.pdf')
-    writer.setTitle('LCD Catalogue | User guide')
-    writer.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
-    writer.setResolution(144)
-    p = QPainter(writer)
+    fonts = Path(reportlab.__file__).parent / 'fonts'
+    for face, filename in [('Guide', 'Vera.ttf'), ('Heading', 'VeraBd.ttf')]:
+        pdfmetrics.registerFont(TTFont(face, str(fonts / filename)))
+    output = Path('guide-previews')
+    output.mkdir(exist_ok=True)
+    pdf = Canvas('User-Guide.pdf', pagesize=A4)
+    pdf.setTitle('LCD Catalogue | User guide')
+    width, height = A4
+    expected = []
+
     def page(num, title, steps):
-        if num > 1:
-            writer.newPage()
         QApplication.processEvents()
-        width = writer.width() - 100
-        def label(y, size, text, color, height):
-            p.setPen(QColor(color))
-            p.setFont(QFont('Segoe UI', size))
-            p.drawText(QRect(50, y, width, height), int(Qt.AlignmentFlag.AlignLeft) |
-                       int(Qt.TextFlag.TextWordWrap), text)
-        label(30, 11, f'LCD CATALOGUE     /     USER GUIDE                                      {num:02d}    /    05', '#08786c', 55)
-        label(90, 24, title, '#10233c', 100)
-        shot = w.grab().scaled(width, 680, Qt.AspectRatioMode.KeepAspectRatio,
-                               Qt.TransformationMode.SmoothTransformation)
-        p.drawPixmap((writer.width()-shot.width())//2, 200, shot)
-        for i, text in enumerate(steps):
-            label(925 + 131*i, 13, str(i+1) + '.  ' + text, '#162641', 126)
-        label(1480, 10, 'Illustrations use sample data. Keep your workbooks and backups private.', '#08786c', 55)
+        raw = QRawFont.fromFont(w.font())
+        if not raw.isValid() or not all(raw.glyphIndexesForString('Inventory ABCxyz 123')):
+            raise RuntimeError('Missing desktop font glyphs. Cannot capture the guide.')
+        shot = w.grab()
+        image = output / f'screen-{num}.png'
+        if shot.isNull() or not shot.save(str(image)):
+            raise RuntimeError('Desktop capture failed')
+        pdf.setFillColorRGB(.06, .14, .24)
+        pdf.rect(0, height-106, width, 106, fill=1, stroke=0)
+        pdf.setFillColorRGB(.56, .92, .84)
+        pdf.setFont('Heading', 10)
+        pdf.drawString(30, height-36, 'LCD CATALOGUE    /    USER GUIDE')
+        pdf.drawRightString(width-30, height-36, f'{num:02d}   /   05')
+        pdf.setFillColorRGB(1, 1, 1)
+        pdf.setFont('Heading', 22)
+        pdf.drawString(30, height-78, title)
+        pdf.drawImage(str(image), 24, 377, width-48, 344, preserveAspectRatio=True)
+        for i, step in enumerate(steps):
+            y = 345 - i*74
+            pdf.setFillColorRGB(.03, .43, .4)
+            pdf.circle(43, y+3, 12, fill=1, stroke=0)
+            pdf.setFillColorRGB(1, 1, 1)
+            pdf.setFont('Heading', 11)
+            pdf.drawCentredString(43, y-1, str(i+1))
+            pdf.setFillColorRGB(.08, .15, .24)
+            pdf.setFont('Guide', 12)
+            lines = simpleSplit(step, 'Guide', 12, width-100)
+            if len(lines) > 4:
+                raise ValueError('Instructions overflow on page ' + str(num))
+            for line in lines:
+                pdf.drawString(68, y, line)
+                y -= 16
+        pdf.setFont('Guide', 9)
+        pdf.drawString(30, 28, 'Screenshots use sample data. Keep company workbooks and backups private.')
+        expected.append((title, steps))
+        pdf.showPage()
+
     try:
         page(1, 'Start and find a product', [
             'Extract the entire ZIP into a new writable folder. Keep all files together and open LCDCatalogueDesktop.exe.',
@@ -96,11 +129,33 @@ def guide(w):
             'The inventory workbook records adjustments on LCD movements. Leave the movement rows and Total formulas intact.',
             'If a save fails, check the displayed count before retrying. Keep the entire folder, including LCD backups, and contact support if it persists.'])
     finally:
-        p.end()
+        pdf.save()
+    document = pdfium.PdfDocument('User-Guide.pdf')
+    try:
+        assert len(document) == len(expected) == 5
+        for i, (title, steps) in enumerate(expected):
+            sheet = document[i]
+            textpage = sheet.get_textpage()
+            text = ' '.join(textpage.get_text_range().split())
+            if title not in text or any(step[:18] not in text for step in steps):
+                raise RuntimeError(f'Unreadable PDF text on page {i+1}')
+            bitmap = sheet.render(scale=2)
+            rendered = bitmap.to_pil().convert('RGB')
+            rendered.save(output / f'page-{i+1}.png')
+            for region in [(60,260,1120,920), (135,960,1120,1490)]:
+                gray = rendered.crop(region).convert('L')
+                if sum(gray.histogram()[:150]) < 1000:
+                    raise RuntimeError(f'Missing screenshot or instructions on page {i+1}')
+            bitmap.close()
+            textpage.close()
+            sheet.close()
+    finally:
+        document.close()
 
 
 if __name__ == '__main__':
     qt = QApplication([])
+    qt.setFont(QFont('Segoe UI' if os.name == 'nt' else 'DejaVu Sans', 10))
     with TemporaryDirectory() as tmp:
         t = Path(tmp)
         restore_test(t)
