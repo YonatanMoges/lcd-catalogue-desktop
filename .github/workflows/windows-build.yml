@@ -3,9 +3,13 @@ name: Build Windows Desktop App
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 20
 
     steps:
       - name: Checkout repository
@@ -19,11 +23,27 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
+          python -m pip install -r requirements.txt pywin32
 
       - name: Build Windows application
         run: |
-          python -m PyInstaller --noconfirm --clean --windowed --onedir --name LCDCatalogueDesktop app.py
+          python -m PyInstaller --noconfirm --clean --windowed --onedir --hidden-import win32timezone --hidden-import win32file --hidden-import win32com.client --name LCDCatalogueDesktop app.py
+
+      - name: Run offline tests and generate illustrated guide
+        run: |
+          python test_stock.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python test_assistant.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python test_inventory_ui.py
+
+      - name: Include guide and fictional starter catalogue
+        run: |
+          $dir = 'dist/LCDCatalogueDesktop'
+          New-Item -ItemType Directory -Force -Path "$dir/data/excel"
+          Copy-Item examples/demo_catalogue.json "$dir/data/lcd_catalogue.json"
+          Copy-Item User-Guide.pdf "$dir/"
+          Set-Content "$dir/data/excel/README.txt" 'Place the three company .xlsx files here locally. Close Excel and restart the app. Wait for synchronization before editing.'
 
       - name: Upload Windows application
         uses: actions/upload-artifact@v4
