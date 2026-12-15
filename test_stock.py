@@ -16,8 +16,8 @@ def run():
     with TemporaryDirectory() as folder, patch.object(app, 'EXCEL_DIR', Path(folder)), \
             patch.object(app.QMessageBox, 'question') as confirm:
         path = Path(folder) / 'test.json'
-        source = json.loads((app.BASE / 'examples/demo_catalogue.json').read_text())
-        path.write_text(json.dumps(source))
+        source = json.loads((app.BASE / 'examples/demo_catalogue.json').read_text(encoding='utf-8'))
+        path.write_text(json.dumps(source), encoding='utf-8')
         with patch.object(app, 'DEFAULT', path):
             w = app.LCDApp()
 
@@ -51,13 +51,13 @@ def run():
             confirm.assert_not_called()
             assert '7 units' in ask('Add 5 DPA100')
             assert '5 units' in ask('Add 5 DPB200')
-            assert json.loads(path.read_text()) == source
+            assert json.loads(path.read_text(encoding='utf-8')) == source
             w.close()
             w = app.LCDApp()
             assert '7 in store' in ask('Stock DPA100')
             assert '12 → 2' in ask('history')
             source['inventory'][0]['col_19'] = 18
-            path.write_text(json.dumps(source))
+            path.write_text(json.dumps(source), encoding='utf-8')
             w.reload_catalogue()
             assert '7 in store' in ask('Stock DPA100')
             assert len(w.ledger.conflicts()) == 1
@@ -65,7 +65,7 @@ def run():
             w.reconcile()
             assert not w.ledger.conflicts()
             source['inventory'][0]['col_19'] = 21
-            path.write_text(json.dumps(source))
+            path.write_text(json.dumps(source), encoding='utf-8')
             w.reload_catalogue()
             confirm.return_value = buttons.Yes
             w.reconcile()
