@@ -1,0 +1,35 @@
+name: Windows validation
+on:
+  push:
+    branches: [v4/excel-inventory]
+    paths: ['test_inventory_ui.py']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install PySide6-Essentials openpyxl pyinstaller pywin32
+      - run: python test_stock.py
+      - run: python test_assistant.py
+      - run: python test_inventory_ui.py
+      - run: python -m PyInstaller --noconfirm --windowed --onedir --name LCDCatalogueDesktop --hidden-import win32timezone app.py
+      - shell: pwsh
+        run: |
+          $dir = 'dist/LCDCatalogueDesktop'
+          New-Item -Type Directory -Path "$dir/data/excel" -Force
+          Copy-Item examples/demo_catalogue.json "$dir/data/lcd_catalogue.json"
+          Copy-Item User-Guide.pdf "$dir/"
+          $p = Start-Process "$dir/LCDCatalogueDesktop.exe" -PassThru
+          Start-Sleep -Seconds 12
+          if ($p.HasExited -or $p.MainWindowTitle -ne 'LCD Catalogue Desktop') { throw 'Startup check failed' }
+          $p.Kill()
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LCD-Windows-Test
+          path: dist/LCDCatalogueDesktop/
