@@ -58,8 +58,8 @@ def summary(ledger, period):
             SELECT datetime(stamp,'localtime'),label,action,before_qty,after_qty
             FROM events WHERE date(stamp,'localtime') BETWEEN ? AND ?
             ORDER BY id DESC""", (first.isoformat(), today.isoformat())).fetchall()
-    added = sum(new-old for _, _, act, old, new in rows if act == 'Add')
-    removed = sum(old-new for _, _, act, old, new in rows if act == 'Remove')
+    added = sum(new-old for _, _, act, old, new in rows if act in ('Add','Excel Receive'))
+    removed = sum(old-new for _, _, act, old, new in rows if act in ('Remove','Excel Sell'))
     lines = [f'{title} · {len(rows)} local events',
              f'Added {added:g}  /  Removed {removed:g}', '']
     lines.extend(f'{stamp} · {act}\n{name} · {old:g} → {new:g}' for stamp, name, act, old, new in rows)
