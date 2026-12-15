@@ -25,7 +25,11 @@ EXCEL_DIR = BASE / 'data' / 'excel'
 EXCEL_NAMES = ('COMPATIBLITY LIST', 'PRICE OF LCDS', 'AVAILABLE MODELS HERE WITH ME')
 
 
-class LCDApp(QMainWindow):
+from inventory_ui import InventoryUI
+import excel_write
+
+
+class LCDApp(InventoryUI, QMainWindow):
     def __init__(self):
         super().__init__()
         self.catalogue = None
@@ -66,11 +70,13 @@ class LCDApp(QMainWindow):
         layout = QVBoxLayout(main)
         layout.setContentsMargins(16, 14, 16, 14)
         layout.setSpacing(8)
-        body.addWidget(main, 1)
+
         layout.addWidget(QLabel('<h2>Product search</h2>'))
         side = QWidget()
         side.setObjectName('card')
         side.setFixedWidth(290)
+        self.workbook_hashes = None
+        self.navigation(bar, body, main, side)
         body.addWidget(side)
         tools = QVBoxLayout(side)
         tools.setContentsMargins(16, 14, 16, 14)
@@ -297,7 +303,33 @@ class LCDApp(QMainWindow):
                                      imported if use_import else local):
                 return
 
-    def commit_stock(self, ledger, name, action, after):
+    def commit_stock(self, ledger, name, action, after, new=None):
+        if ledger is not self.ledger or self.signature() != self.loaded_signature:
+            QMessageBox.warning(self, 'Refresh required', 'Catalogue changed. Refresh and retry.')
+            return False
+        if not ledger.source.get('demo_data') and action not in ('Import','Keep'):
+            saved = False
+            try:
+                files = self.excel_files()
+                if self.catalogue_path != DEFAULT or not self.workbook_hashes or not self.excel_timer.isActive():
+                    raise ValueError('Wait for Excel sync or select Excel Folder first.')
+                operation = {'Add':'Receive','Remove':'Sell'}.get(action, action)
+                updated = excel_write.write(files, self.workbook_hashes, ledger, name, operation, after, new)
+                saved = True
+                self.excel_signature = None
+                self.workbook_hashes = None
+                save_catalogue_atomic(updated, DEFAULT)
+                if not self.load_catalogue(DEFAULT):
+                    raise ValueError('Reload required.')
+                self.context = name
+                self.answer.setPlainText(f'{name} · Saved in Excel · {after:g} units')
+                self.status_label.setText(f'Saved in Excel · {name} · {after:g} units')
+                if self.search_input.text().strip():
+                    self.search()
+                return True
+            except Exception as exc:
+                QMessageBox.warning(self, 'Excel update', ('Saved. Refresh before continuing. ' if saved else 'Check stock before retrying. ') + str(exc))
+                return False
         try:
             if ledger is not self.ledger or self.signature() != self.loaded_signature:
                 raise ValueError('Catalogue changed. Refresh and retry.')
@@ -337,6 +369,7 @@ class LCDApp(QMainWindow):
                 self.notice.setText(f'{len(names)} newly low or empty · {names[0]} ({low[names[0]]:g})')
                 self.notice.show()
         self.previous_low = low
+        self.refresh_items()
 
     def adjust(self, query):
         match = re.fullmatch(r'(add|remove)\s+([0-9]{1,6})\s+(.+)', query, re.I)
@@ -371,7 +404,7 @@ class LCDApp(QMainWindow):
         if QMessageBox.question(
                 self, 'Confirm stock adjustment',
                 f'{name}\n{action.title()} {amount} units\n{before:g} → {after:g} in store\n\n'
-                'Save locally? Excel will stay unchanged.',
+                'Confirm stock update?',
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
             self.commit_stock(ledger, name, action.title(), after)
@@ -487,6 +520,8 @@ class LCDApp(QMainWindow):
         filename, _ = QFileDialog.getOpenFileName(
             self, 'Select LCD catalogue', str(BASE), 'JSON files (*.json)')
         if filename:
+            self.workbook_hashes = None
+            self.excel_signature = None
             self.load_catalogue(Path(filename))
             if self.catalogue_path == Path(filename):
                 self.excel_timer.stop() if Path(filename) != DEFAULT else self.excel_timer.start()
@@ -502,6 +537,7 @@ class LCDApp(QMainWindow):
             self, 'Choose folder containing the three LCD Excel files', str(self.excel_dir.parent))
         if folder:
             self.excel_timer.start()
+            self.workbook_hashes = None
             self.excel_dir = Path(folder)
             self.excel_signature = None
             self.pending_signature = None
@@ -526,8 +562,14 @@ class LCDApp(QMainWindow):
 
     def check_excel_updates(self):
         try:
+            if (self.excel_dir / '.lcd-pending.json').exists():
+                with excel_write.guard(self.excel_dir):
+                    excel_write.recover(self.excel_dir, DEFAULT.with_suffix('.json.stock.sqlite3'))
+                self.excel_signature = None
             files = self.excel_files()
             if not files:
+                self.workbook_hashes = None
+                self.excel_signature = None
                 return
             signature = tuple((str(p), p.stat().st_size, p.stat().st_mtime_ns)
                               for p in files)
@@ -536,13 +578,17 @@ class LCDApp(QMainWindow):
             if signature != self.pending_signature:
                 self.pending_signature = signature
                 return  # Wait for another poll, avoiding partially written files.
+            hashes = excel_write.fingerprint(files)
             catalogue = build_catalogue(*files)
+            if hashes != excel_write.fingerprint(files):
+                raise ValueError('Excel changed during import. Retrying.')
             # Leave previous JSON and in-memory catalogue intact if conversion fails.
             save_catalogue_atomic(catalogue, DEFAULT)
             if not self.load_catalogue(DEFAULT):
                 self.excel_timer.stop()
                 self.status_label.setText("Excel sync paused. Select Excel Folder to resume.")
                 return
+            self.workbook_hashes = hashes
             self.excel_signature = signature
             self.pending_signature = None
             self.status_label.setText('Excel changes synchronized. Search uses updated data.')
