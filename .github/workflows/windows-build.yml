@@ -2,6 +2,9 @@ name: Build Windows Desktop App
 
 on:
   workflow_dispatch:
+  push:
+    branches: ['v4/excel-inventory']
+    paths: ['.github/workflows/windows-build.yml']
 
 permissions:
   contents: read
