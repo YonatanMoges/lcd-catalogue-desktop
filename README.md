@@ -1,166 +1,95 @@
 # LCD Catalogue Desktop
 
-**Offline inventory lookup and quotation automation for a UAE mobile-device trading business**
+**Windows desktop software for mobile display compatibility, quotations and inventory management**
 
-A Python desktop application that turns three operational Excel workbooks into one searchable LCD product catalogue. Staff can identify compatible displays, review selling prices and local stock, and build multi-item quotations without manually cross-referencing spreadsheets.
+Designed, built and delivered for a UAE mobile trading business. LCD Catalogue Desktop brings product matching, pricing and stock control into one offline workspace. Staff can trace a match back to its source, prepare a multi-item quotation and record the quantities a customer actually buys.
 
-Developed for a real business workflow at **FALAK LINK MOBILE TRADING LLC**. The application was tested with its intended users, and their feedback informed the search, quotation, and interface improvements.
+[Inventory edition source](https://github.com/YonatanMoges/lcd-catalogue-desktop/tree/v4/excel-inventory) · [Run the demo](#run-the-demo) · [Windows builds](https://github.com/YonatanMoges/lcd-catalogue-desktop/actions/workflows/windows-build.yml)
 
-### At a glance
+![Desktop search showing two display variants, a three-line quotation and an assistant response](https://raw.githubusercontent.com/YonatanMoges/lcd-catalogue-desktop/main/docs/images/catalogue-desktop.svg)
 
-| Before | With LCD Catalogue Desktop |
+*Screenshots use fictional catalogue records, prices and quantities.*
+
+## Product walkthrough
+
+The screenshot shows why a model name alone can be misleading. A search for **Galaxy A14** returns two candidates. The application presents each product code, selling price, available quantity and match reason together so the salesperson can verify the variant before quoting.
+
+| Feature | What it does |
 | --- | --- |
-| Search across three separate Excel workbooks | Search one consolidated offline catalogue |
-| Manually compare compatibility, pricing, and stock | View matched products, selling prices, stock, and review flags together |
-| Calculate multi-item quotes separately | Build and copy quotations with editable quantities and live totals |
-| Recheck workbook updates manually | Refresh the local catalogue when source files change |
+| Compatibility search | Matches phone names and model codes, explains results and flags partial matches for review. |
+| Pricing controls | Blocks a quotation line when the selling price is missing. |
+| Quotation builder | Calculates line subtotals and the full order total as quantities change. Copies an itemized quote for the customer. |
+| Stock control | Keeps quotations separate from sales so staff can record partial purchases accurately. |
 
-**Delivered:** a packaged Windows application for staff use, with user-guided improvements. No quantified time savings or sales impact are claimed.
+## Inventory and offline assistant
 
-> **Portfolio note:** The company's original workbooks and generated catalogue contain business information and are intentionally excluded from this repository. This project does not use AI/ML or a SQL database; its matching and validation rules are implemented in Python.
+![Inventory workspace with sample products, availability, quantity controls and low-stock alerts](https://raw.githubusercontent.com/YonatanMoges/lcd-catalogue-desktop/main/docs/images/inventory-desktop.svg)
 
-## Application screenshots
+The **Inventory** workspace supports receiving stock, recording sales, correcting physical counts and registering products. A collapsible assistant offers the same quantity controls through plain English commands. Both interfaces validate adjustments before saving them.
 
-The screenshots below show the application used with company-approved examples. They illustrate the staff-facing UI; the repository does not include the corresponding proprietary Excel workbooks.
+The **History** view shows the product, timestamp, action and balance before and after each recorded change. Search by product, action or date to investigate a discrepancy.
 
-**Search and compatibility review**
+## Engineering decisions
 
-![LCD catalogue search showing two compatible products with prices, stock, and match reasons](docs/images/catalogue-search.png)
-
-**Multi-item quotation and live total**
-
-![Quotation builder showing editable quantities, item subtotals, and a calculated total](docs/images/quotation-builder-updated.png)
-
-## Business problem
-
-Product information was distributed across three different Excel workbooks:
-
-1. **Compatibility list** — phone names and manufacturer model codes.
-2. **LCD price list** — products, compatibility descriptions, and selling prices.
-3. **Available models** — local store stock and pricing.
-
-Preparing a quotation required looking up compatible models, checking the correct selling price, and confirming local availability. This was a repetitive and error-prone manual process.
-
-## Solution
-
-- **Cross-sheet product lookup:** Search by model code or phone name, with normalization, compatibility cross-references, and partial-name browsing.
-- **Traceable matches:** Display why a product matched; broad searches and alternative products require manual review.
-- **Inventory decisions:** Show store quantity or identify products listed in the price catalogue but not in local inventory as warehouse-order items.
-- **Pricing safeguards:** Use the selling price from the main price catalogue; never substitute purchasing cost when a selling price is missing.
-- **Multi-item quotations:** Add selected products, change quantities, calculate live totals, remove items, and copy a customer-facing list.
-- **Local Excel synchronization:** Detect saved workbook changes, rebuild the local JSON catalogue, and retain the prior valid catalogue when conversion fails.
-- **Offline operation:** No cloud service or internet connection is required for ordinary lookup and quotation use.
+- **Traceable search** uses deterministic matching rules so staff can inspect the reason behind each result.
+- **Offline operation** keeps catalogue queries, quotation calculations and language processing on the computer. The assistant runs without API keys.
+- **Workbook protection** combines file checks, backups, staged edits, recalculation and recovery from interrupted saves.
+- **Local persistence** separates the searchable catalogue snapshot from transaction history. Each installation maintains its own history.
 
 ## Technology
 
-| Component | Technology |
+| Component | Implementation |
 | --- | --- |
-| Application and business logic | Python |
-| Desktop UI | PySide6 (Qt) |
-| Excel ingestion | openpyxl |
-| Local catalogue | JSON |
-| Windows packaging | PyInstaller |
-| Source control | Git / GitHub |
+| Windows desktop | Python and PySide6 with collapsible navigation and assistant panels |
+| Catalogue engine | Deterministic model matching, stock checks and decimal quotation arithmetic |
+| Workbook integration | openpyxl for ingestion and Windows Excel automation through pywin32 for writes |
+| Local storage | JSON catalogue snapshot and SQLite transaction history |
+| Delivery | PyInstaller, GitHub Actions and a screenshot-based PDF staff guide |
 
-## Data flow
+## Run the demo
 
-```text
-Compatibility workbook ──┐
-Price workbook ──────────┼──> Excel validation + normalization
-Inventory workbook ──────┘                 |
-                                          v
-                               Local catalogue (JSON)
-                                          |
-                                          v
-                              Search + matching rules
-                                          |
-                                          v
-                           Stock review + quotation UI
-```
+The inventory edition is on [`v4/excel-inventory`](https://github.com/YonatanMoges/lcd-catalogue-desktop/tree/v4/excel-inventory). The `main` branch retains the earlier catalogue and quotation application.
 
-Excel inputs remain the source of truth; the generated JSON is a local read-optimized snapshot, not a separate transactional inventory database.
-
-## Code structure
-
-- `app.py` — desktop interface, search results, quotation actions, and automatic refresh.
-- `lookup_engine.py` — deterministic model matching, price/stock lookup, and review flags.
-- `excel_sync.py` — Excel extraction, validation, and atomic JSON refresh.
-- `requirements.txt` — Python dependencies.
-- `build_windows.bat` — Windows build script.
-- [`USER_GUIDE.md`](USER_GUIDE.md) — instructions written for business employees.
-
-## Try the demonstration
-
-A small, **fully fictional** dataset is included at [`examples/demo_catalogue.json`](examples/demo_catalogue.json). Its phone names, prices, and stock counts are invented for demonstration and do not represent the client's actual business data.
-
-1. Install dependencies as described below.
-2. Create the `data/` directory locally.
-3. Copy `examples/demo_catalogue.json` to `data/lcd_catalogue.json`.
-4. Run `python app.py`.
-
-Sample searches:
-
-| Search | Expected behavior |
-| --- | --- |
-| `DemoPhone A1` | One product with 12 units in local stock; selling price 24.50 |
-| `DemoPhone B2` | One product listed for warehouse ordering; selling price 31.25 |
-| `DemoPhone C3` | Selling price missing, so quoting is blocked pending review |
-
-Try adding **DemoPhone A1** and **DemoPhone B2** to the quotation, changing their quantities, and copying the resulting list.
-
-The fictional catalogue demonstrates the search and quotation functions. It does **not** test Excel synchronization with original-format workbooks; that workflow requires three appropriately structured workbooks.
-
-## Quality checks
-
-The repository includes regression tests using the fictional demonstration catalogue. They cover exact and cross-referenced model lookup, missing selling prices, insufficient local stock, warehouse-review decisions, and invalid input. Run from the repository root:
+Use Python 3.12 in a fresh checkout. These commands use the fictional catalogue bundled with the repository.
 
 ```bash
-python -m unittest discover -s tests -v
-```
-
-These checks exercise the catalogue lookup rules, not the desktop GUI or synchronization against the company's proprietary workbooks.
-
-## Running locally
-
-Requires Python 3.10+. The fictional demo works without the business workbooks; Excel synchronization of real data requires three appropriately structured workbooks.
-
-```bash
+git clone --branch v4/excel-inventory https://github.com/YonatanMoges/lcd-catalogue-desktop.git
+cd lcd-catalogue-desktop
 python -m venv .venv
 ```
 
-Activate the environment:
-
-- Windows: `.venv\Scripts\activate`
-- macOS/Linux: `source .venv/bin/activate`
-
-Install and run:
+Activate the environment with `.venv\Scripts\activate.bat` in Windows Command Prompt or `source .venv/bin/activate` on macOS and Linux.
 
 ```bash
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
+python -c "from pathlib import Path; import shutil; Path('data').mkdir(exist_ok=True); shutil.copyfile('examples/demo_catalogue.json', 'data/lcd_catalogue.json')"
 python app.py
 ```
 
-The application can load an existing `data/lcd_catalogue.json` or create/update it from workbooks in `data/excel/`. The **Excel Folder** control can point to another local folder holding the three source files. The expected worksheet names and columns are specified in `excel_sync.py`.
+| Try this | Expected result |
+| --- | --- |
+| Search `DemoPhone A1` | 12 units available at 24.50 each |
+| Quote three units | The line subtotal becomes 73.50. Stock stays at 12. |
+| Ask the assistant `Sold 2 DPA100` and confirm | Demo stock falls to 10 and History records the change. |
+| Search `DemoPhone C3` | The missing selling price triggers a review. |
 
-### Build for Windows
 
-Run `build_windows.bat` on a Windows machine with Python installed. The packaged application is produced under `dist/LCDCatalogueDesktop/`.
+The demo runs offline after installation. Excel write-back requires Windows, desktop Microsoft Excel, `pywin32` and compatible workbooks.
 
-**Important:** The provided build script expects `data/lcd_catalogue.json` to exist locally and copies it into the build. Do not publish or distribute a build containing actual company data without authorization.
+## Verification and packaging
 
-## Design decisions and limitations
+Run the checks from the inventory branch with the virtual environment active.
 
-- Model matching is rule-based. Similar names do **not** guarantee physical screen compatibility; staff must verify ambiguous results.
-- A product appearing in the main price list but not in local stock is treated according to the client's warehouse-order workflow; local warehouse quantities are not tracked.
-- Quotation generation does not reserve stock, deduct inventory, or place purchases.
-- Quotation contents are session-only and are not persisted after the app closes.
-- The application is intended for local use, not simultaneous multi-user inventory editing.
-- Proprietary Excel workbooks, pricing, and live inventory snapshots are not included in the repository.
+```bash
+python test_stock.py
+python test_assistant.py
+python test_inventory_ui.py
+```
 
-## Outcome
+The checks cover stock adjustments, persistence, synchronization conflicts, assistant commands, recovery and desktop views. The interface check generates `User-Guide.pdf` and rendered previews using fictional records.
 
-The project was delivered as a working Windows application and refined based on user feedback, including broader catalogue search, match explanations, and a combined quotation builder. Quantified time savings and sales impact are **not claimed here** until independently measured.
+On Windows, run `build_windows.bat` from a clean checkout to build the demo ZIP. Keep private workbooks, local databases and business packages out of public releases.
 
-**Developer:** Yonatan Moges
+---
 
-For day-to-day employee instructions, see the [Staff User Guide](USER_GUIDE.md).
+**Designed and developed by [Yonatan Moges](https://github.com/YonatanMoges)**
